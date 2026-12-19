@@ -803,7 +803,15 @@ class SamsungACClient:
         if not data:
             return
 
-        status.hvac_mode = _parse_enum(HvacMode, data.get("workingMode"))
+        # Some firmwares omit workingMode and report the mode only in a
+        # one-element modes list
+        mode = _parse_enum(HvacMode, data.get("workingMode"))
+        if mode is None:
+            modes = _samsung_val(data, "modes")
+            if isinstance(modes, list) and modes:
+                mode = _parse_enum(HvacMode, modes[0])
+
+        status.hvac_mode = mode
         status.beep = _parse_beep(data)
         status.supported_modes = _parse_enum_list(
             HvacMode, _samsung_val(data, "supportedModes")

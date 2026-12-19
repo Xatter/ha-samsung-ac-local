@@ -28,6 +28,7 @@ from homeassistant.const import (
     SERVICE_TURN_ON,
     STATE_OFF,
     STATE_ON,
+    STATE_UNKNOWN,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
@@ -64,6 +65,14 @@ async def setup_integration(
     mock_client: MagicMock,
 ) -> MockConfigEntry:
     """Set up the Samsung AC Local integration with a mocked client."""
+    return await _async_setup_integration(hass, mock_client)
+
+
+async def _async_setup_integration(
+    hass: HomeAssistant,
+    mock_client: MagicMock,
+) -> MockConfigEntry:
+    """Add and set up a config entry that uses the mocked client."""
     with patch(
         "custom_components.samsung_ac_local.SamsungACClient",
     ) as mock_cls:
@@ -103,6 +112,44 @@ class TestClimateState:
         state = hass.states.get(entity_id)
         assert state is not None
         assert state.state == HVACMode.COOL
+
+    async def test_power_on_unknown_mode_adds_entity(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_status: ACStatus,
+    ) -> None:
+        """A running unit with an unknown HVAC mode is added in an unknown state."""
+        mock_client.get_status.return_value = replace(mock_status, hvac_mode=None)
+        await _async_setup_integration(hass, mock_client)
+        entity_id = _get_entity_id(hass, "climate", f"{DEVICE_ID}_climate")
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.state == STATE_UNKNOWN
+
+    async def test_power_on_unknown_mode_clears_off(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_status: ACStatus,
+        setup_integration: MockConfigEntry,
+    ) -> None:
+        """A unit turned on with an unreadable mode is unknown, not still off."""
+        coordinator = setup_integration.runtime_data.coordinator
+        mock_client.get_status.return_value = replace(mock_status, power=Power.OFF)
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        entity_id = _get_entity_id(hass, "climate", f"{DEVICE_ID}_climate")
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.state == HVACMode.OFF
+
+        mock_client.get_status.return_value = replace(mock_status, hvac_mode=None)
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.state == STATE_UNKNOWN
 
     async def test_target_temperature(
         self,
