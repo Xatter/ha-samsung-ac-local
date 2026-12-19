@@ -43,6 +43,7 @@ from custom_components.samsung_ac_local.const import (
     Power,
     Resource,
     SwingMode,
+    TemperatureUnit,
 )
 
 FAKE_CERT = "-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----"
@@ -662,7 +663,7 @@ class TestStatusPolling:
         assert status.temperature_step == 1.0
 
     def test_temperature_unit_fahrenheit(self) -> None:
-        """Reports Fahrenheit when the payload carries units=F."""
+        """Temperature unit F is read from the units field."""
         status = self._poll(
             {
                 Resource.TEMPERATURE_CURRENT: {
@@ -671,10 +672,10 @@ class TestStatusPolling:
                 },
             }
         )
-        assert status.temperature_unit == "F"
+        assert status.temperature_unit == TemperatureUnit.FAHRENHEIT
 
     def test_temperature_unit_lowercase_normalized(self) -> None:
-        """Normalises lowercase unit values to upper-case."""
+        """A lowercase temperature unit is normalized to uppercase."""
         status = self._poll(
             {
                 Resource.TEMPERATURE_CURRENT: {
@@ -683,10 +684,10 @@ class TestStatusPolling:
                 },
             }
         )
-        assert status.temperature_unit == "C"
+        assert status.temperature_unit == TemperatureUnit.CELSIUS
 
     def test_temperature_unit_missing_is_none(self) -> None:
-        """Leaves temperature_unit as None when units is missing."""
+        """Temperature unit stays None when the units field is missing."""
         status = self._poll(
             {
                 Resource.TEMPERATURE_CURRENT: {
@@ -697,7 +698,7 @@ class TestStatusPolling:
         assert status.temperature_unit is None
 
     def test_temperature_unit_invalid_is_none(self) -> None:
-        """Leaves temperature_unit as None when units is not C or F."""
+        """Temperature unit stays None when the units field is not C or F."""
         status = self._poll(
             {
                 Resource.TEMPERATURE_CURRENT: {
@@ -914,43 +915,31 @@ class TestPostValidation:
         assert result is False
 
     def test_no_control_response_rejected(self) -> None:
-        """Rejects 2.04 without controlResponse when no written key is echoed."""
+        """Rejects 2.04 without controlResponse when no written key is echoed back."""
         assert self._post("2.04", {"other": "data"}, {"power": "On"}) is False
 
     def test_no_control_response_body_with_written_key_accepted(self) -> None:
-        """Accepts 2.04 whose plain body echoes a written key (US firmware)."""
-        # Body value may still be the old one: writes apply asynchronously.
+        """Accepts 2.04 without controlResponse when a written key is echoed back."""
+        # The echoed value can still be the old one because writes apply later
         assert self._post("2.04", {"power": "Off"}, {"power": "On"}) is True
 
     def test_no_control_response_empty_body_rejected(self) -> None:
-        """Rejects 2.04 with an empty body and no controlResponse."""
+        """Rejects 2.04 with an empty payload."""
         assert self._post("2.04", {}, {"power": "On"}) is False
 
     def test_no_control_response_wrong_code_rejected(self) -> None:
-        """Rejects a plain-body reply with a non-2.04 code."""
+        """Rejects non-2.04 codes even when a written key is echoed back."""
         assert self._post("4.00", {"power": "On"}, {"power": "On"}) is False
 
-    def test_no_control_response_prefixed_written_bare_reply(self) -> None:
-        """Accepts when a prefixed written key is echoed bare in the reply."""
-        assert (
-            self._post(
-                "2.04",
-                {"modes": "WindFree"},
-                {SAMSUNG_PREFIX + "modes": "WindFree"},
-            )
-            is True
-        )
+    def test_no_control_response_prefixed_key_echoed_bare(self) -> None:
+        """Accepts a prefixed written key that is echoed back without the prefix."""
+        result = self._post("2.04", {"power": "On"}, {f"{SAMSUNG_PREFIX}power": "On"})
+        assert result is True
 
-    def test_no_control_response_bare_written_prefixed_reply(self) -> None:
-        """Accepts when a bare written key is echoed prefixed in the reply."""
-        assert (
-            self._post(
-                "2.04",
-                {SAMSUNG_PREFIX + "modes": "WindFree"},
-                {"modes": "WindFree"},
-            )
-            is True
-        )
+    def test_no_control_response_bare_key_echoed_prefixed(self) -> None:
+        """Accepts a bare written key that is echoed back with the prefix."""
+        result = self._post("2.04", {f"{SAMSUNG_PREFIX}power": "On"}, {"power": "On"})
+        assert result is True
 
     def test_none_data_rejected(self) -> None:
         """Rejects 2.04 with None payload."""

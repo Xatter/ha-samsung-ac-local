@@ -55,6 +55,7 @@ from custom_components.samsung_ac_local.const import (
     LightMode,
     Power,
     SwingMode,
+    TemperatureUnit,
 )
 
 DEVICE_ID = "AA:BB:CC:DD:EE:FF"
@@ -269,24 +270,32 @@ class TestClimateState:
     async def test_temperature_unit_fahrenheit(
         self,
         hass: HomeAssistant,
+        mock_status: ACStatus,
         setup_integration: MockConfigEntry,
     ) -> None:
-        """Climate entity reports Fahrenheit when the AC reports units=F."""
-        entry = setup_integration
-        status = ACStatus(
-            power=Power.ON,
-            hvac_mode=HvacMode.COOL,
-            current_temperature=24.0,
-            target_temperature=22.0,
-            temperature_unit="F",
+        """Fahrenheit values from the AC are converted once to the configured unit."""
+        setup_integration.runtime_data.coordinator.async_set_updated_data(
+            replace(
+                mock_status,
+                temperature_unit=TemperatureUnit.FAHRENHEIT,
+                current_temperature=59.0,
+                target_temperature=65.0,
+                temperature_min=47.0,
+                temperature_max=86.0,
+                temperature_step=1.0,
+            )
         )
-        entry.runtime_data.coordinator.async_set_updated_data(status)
         await hass.async_block_till_done()
 
+        assert hass.config.units.temperature_unit == UnitOfTemperature.CELSIUS
         entity_id = _get_entity_id(hass, "climate", f"{DEVICE_ID}_climate")
-        entity = hass.data["climate"].get_entity(entity_id)
-        assert entity is not None
-        assert entity.native_temperature_unit == UnitOfTemperature.FAHRENHEIT
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.attributes["current_temperature"] == 15.0
+        assert state.attributes[ATTR_TEMPERATURE] == 18.3
+        assert state.attributes["min_temp"] == 8.3
+        assert state.attributes["max_temp"] == 30.0
+        assert state.attributes["target_temp_step"] == 1.0
 
 
 class TestClimateCommands:

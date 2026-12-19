@@ -205,3 +205,10 @@ class OutdoorConnection(StrEnum):
 
     CONNECTED = "Connected"
     DISCONNECTED = "Disconnected"
+
+
+class TemperatureUnit(StrEnum):
+    """Temperature scale from the OCF units field."""
+
+    CELSIUS = "C"
+    FAHRENHEIT = "F"

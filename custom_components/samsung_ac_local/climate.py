@@ -23,6 +23,7 @@ from .const import (
     FanMode,
     Power,
     SwingMode,
+    TemperatureUnit,
 )
 from .const import (
     HvacMode as SamsungHvacMode,
@@ -79,6 +80,12 @@ _PRESET_MODE_MAP: dict[ConvenientMode, str] = {
 }
 _PRESET_MODE_REVERSE: dict[str, ConvenientMode] = {
     v: k for k, v in _PRESET_MODE_MAP.items()
+}
+
+# Samsung temperature unit -> HA temperature unit
+_TEMPERATURE_UNIT_MAP: dict[TemperatureUnit, UnitOfTemperature] = {
+    TemperatureUnit.CELSIUS: UnitOfTemperature.CELSIUS,
+    TemperatureUnit.FAHRENHEIT: UnitOfTemperature.FAHRENHEIT,
 }
 
 
@@ -187,16 +194,14 @@ class SamsungACClimateEntity(CoordinatorEntity[SamsungACCoordinator], ClimateEnt
             self._attr_hvac_mode = None
 
         # Temperature
-        # The AC reports temperatures in its configured display unit (OCF
-        # "units" field, carried on ACStatus.temperature_unit). Only override
-        # the default when the unit is known.
-        if status.temperature_unit == "F":
-            self._attr_native_temperature_unit = UnitOfTemperature.FAHRENHEIT
-        elif status.temperature_unit == "C":
-            self._attr_native_temperature_unit = UnitOfTemperature.CELSIUS
         self._attr_native_current_temperature = status.current_temperature
         self._attr_native_target_temperature = status.target_temperature
         self._attr_current_humidity = status.humidity
+
+        if status.temperature_unit is not None:
+            self._attr_native_temperature_unit = _TEMPERATURE_UNIT_MAP[
+                status.temperature_unit
+            ]
 
         if status.temperature_min is not None:
             self._attr_min_temp = status.temperature_min
