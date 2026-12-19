@@ -14,6 +14,10 @@ DOMAIN = "samsung_ac_local"
 
 # Network
 DTLS_PORT = 49154
+# OpenSSL's DTLS1_2_VERSION, which pyOpenSSL does not export. The AC only speaks
+# DTLS 1.2 and fails the handshake when the ClientHello also offers DTLS 1.3,
+# which OpenSSL 4.1 does by default.
+DTLS1_2_VERSION = 0xFEFD
 
 # Samsung global cloud server UUID (has full ACL access on any paired device)
 SAMSUNG_CLOUD_UUID = "ab0b0ac4-aae9-4958-a04d-8ec36fe1b2f9"

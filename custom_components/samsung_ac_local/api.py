@@ -28,6 +28,7 @@ from .const import (
     COAP_OPTION_EXT_TWO_BYTE,
     COAP_PAYLOAD_MARKER,
     COAP_POST,
+    DTLS1_2_VERSION,
     DTLS_PORT,
     FAN_INDEX_TO_MODE,
     FAN_MODE_TO_INDEX,
@@ -499,6 +500,7 @@ class SamsungACClient:
             crypto.load_privatekey(crypto.FILETYPE_PEM, self._key_pem.encode())
         )
         ctx.set_verify(SSL.VERIFY_NONE, _noop_verify)
+        ctx.set_max_proto_version(DTLS1_2_VERSION)
 
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.settimeout(self._recv_timeout)
