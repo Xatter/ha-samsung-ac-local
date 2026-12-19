@@ -595,14 +595,13 @@ class TestStatusPolling:
             {
                 Resource.MODE: {
                     f"{SAMSUNG_PREFIX}modes": ["Heat"],
-                    f"{SAMSUNG_PREFIX}options": [],
                 },
             }
         )
         assert status.hvac_mode == HvacMode.HEAT
 
-    def test_mode_polling_working_mode_wins(self) -> None:
-        """WorkingMode key takes precedence over the modes list."""
+    def test_mode_polling_working_mode_precedence(self) -> None:
+        """The workingMode key takes precedence over the modes list."""
         status = self._poll(
             {
                 Resource.MODE: {
@@ -612,6 +611,18 @@ class TestStatusPolling:
             }
         )
         assert status.hvac_mode == HvacMode.COOL
+
+    def test_mode_polling_unknown_working_mode_fallback(self) -> None:
+        """An unknown workingMode value falls back to the modes list."""
+        status = self._poll(
+            {
+                Resource.MODE: {
+                    "workingMode": "Unknown",
+                    f"{SAMSUNG_PREFIX}modes": ["Dry"],
+                },
+            }
+        )
+        assert status.hvac_mode == HvacMode.DRY
 
     def test_mode_polling_empty_modes_list(self) -> None:
         """An empty modes list yields no HVAC mode."""
