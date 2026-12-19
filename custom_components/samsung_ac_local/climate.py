@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.climate import ClimateEntity
 from homeassistant.components.climate.const import (
+    ATTR_HVAC_MODE,
     ClimateEntityFeature,
     HVACMode,
 )
@@ -22,6 +23,7 @@ from .const import (
     FanMode,
     Power,
     SwingMode,
+    TemperatureUnit,
 )
 from .const import (
     HvacMode as SamsungHvacMode,
@@ -80,6 +82,12 @@ _PRESET_MODE_REVERSE: dict[str, ConvenientMode] = {
     v: k for k, v in _PRESET_MODE_MAP.items()
 }
 
+# Samsung temperature unit -> HA temperature unit
+_TEMPERATURE_UNIT_MAP: dict[TemperatureUnit, UnitOfTemperature] = {
+    TemperatureUnit.CELSIUS: UnitOfTemperature.CELSIUS,
+    TemperatureUnit.FAHRENHEIT: UnitOfTemperature.FAHRENHEIT,
+}
+
 
 async def async_setup_entry(
     _hass: Any,
@@ -96,7 +104,8 @@ class SamsungACClimateEntity(CoordinatorEntity[SamsungACCoordinator], ClimateEnt
 
     _attr_has_entity_name = True
     _attr_name = None
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_hvac_mode = None
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_supported_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE
         | ClimateEntityFeature.FAN_MODE
@@ -175,16 +184,24 @@ class SamsungACClimateEntity(CoordinatorEntity[SamsungACCoordinator], ClimateEnt
         if not status:
             return
 
-        # HVAC mode (OFF when power is off)
+        # HVAC mode (OFF when power is off). A running unit whose mode cannot
+        # be read is unknown rather than the last known OFF.
         if status.power == Power.OFF:
             self._attr_hvac_mode = HVACMode.OFF
         elif status.hvac_mode:
             self._attr_hvac_mode = _HVAC_MODE_MAP.get(status.hvac_mode)
+        elif status.power == Power.ON and self._attr_hvac_mode == HVACMode.OFF:
+            self._attr_hvac_mode = None
 
         # Temperature
-        self._attr_current_temperature = status.current_temperature
-        self._attr_target_temperature = status.target_temperature
+        self._attr_native_current_temperature = status.current_temperature
+        self._attr_native_target_temperature = status.target_temperature
         self._attr_current_humidity = status.humidity
+
+        if status.temperature_unit is not None:
+            self._attr_native_temperature_unit = _TEMPERATURE_UNIT_MAP[
+                status.temperature_unit
+            ]
 
         if status.temperature_min is not None:
             self._attr_min_temp = status.temperature_min
@@ -230,7 +247,12 @@ class SamsungACClimateEntity(CoordinatorEntity[SamsungACCoordinator], ClimateEnt
                 )
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
-        """Set target temperature."""
+        """Set target temperature, and the HVAC mode when one is given."""
+        # The set_temperature service does not check hvac_mode against the
+        # supported modes, so validate it before any command reaches the AC
+        if (hvac_mode := kwargs.get(ATTR_HVAC_MODE)) is not None:
+            await self.async_handle_set_hvac_mode_service(hvac_mode)
+
         temp = kwargs.get(ATTR_TEMPERATURE)
         if temp is not None and await self.hass.async_add_executor_job(
             self._client.set_target_temperature, float(temp)

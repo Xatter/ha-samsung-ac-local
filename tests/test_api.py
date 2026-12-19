@@ -6,6 +6,7 @@ status polling, post validation, connection management, and token validation.
 All tests are pure unit tests - no Home Assistant fixtures required.
 """
 
+import logging
 import struct
 from unittest.mock import MagicMock, patch
 
@@ -30,6 +31,7 @@ from custom_components.samsung_ac_local.const import (
     COAP_GET,
     COAP_PAYLOAD_MARKER,
     COAP_POST,
+    DTLS1_2_VERSION,
     SAMSUNG_PREFIX,
     AirPurifyMode,
     AutoCleanSetting,
@@ -41,6 +43,7 @@ from custom_components.samsung_ac_local.const import (
     Power,
     Resource,
     SwingMode,
+    TemperatureUnit,
 )
 
 FAKE_CERT = "-----BEGIN CERTIFICATE-----\nfake\n-----END CERTIFICATE-----"
@@ -210,6 +213,20 @@ class TestParseResponse:
         code, payload = client._parse_response(data)
         assert code == "2.05"
         assert payload is None
+
+    def test_bare_break_payload_returns_none_and_logs(
+        self, client: SamsungACClient, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Bare 0xFF break payload (firmware quirk) returns None and is logged."""
+        # remotedatacontrol/vs/0 occasionally sends a lone break code as payload
+        data = bytes([0x61, (2 << 5) | 5]) + struct.pack("!H", 1) + b"\x01"
+        data += b"\xff\xff"
+        caplog.set_level(logging.DEBUG, logger="custom_components.samsung_ac_local")
+        code, payload = client._parse_response(data)
+        assert code == "2.05"
+        assert payload is None
+        assert "Undecodable CBOR response" in caplog.text
+        assert "raw=ff" in caplog.text
 
     def test_non_dict_cbor_returns_value(self, client: SamsungACClient) -> None:
         """Non-dict CBOR payload (e.g. list) is returned but logged."""
@@ -594,6 +611,97 @@ class TestStatusPolling:
         assert status.outdoor_temperature == pytest.approx(30.0)
         assert status.duration_on_minutes == 30
 
+    def test_mode_polling_modes_list_fallback(self) -> None:
+        """HVAC mode falls back to the modes list when workingMode is missing."""
+        status = self._poll(
+            {
+                Resource.MODE: {
+                    f"{SAMSUNG_PREFIX}modes": ["Heat"],
+                },
+            }
+        )
+        assert status.hvac_mode == HvacMode.HEAT
+
+    def test_mode_polling_working_mode_precedence(self) -> None:
+        """The workingMode key takes precedence over the modes list."""
+        status = self._poll(
+            {
+                Resource.MODE: {
+                    "workingMode": "Cool",
+                    f"{SAMSUNG_PREFIX}modes": ["Heat"],
+                },
+            }
+        )
+        assert status.hvac_mode == HvacMode.COOL
+
+    def test_mode_polling_unknown_working_mode_fallback(self) -> None:
+        """An unknown workingMode value falls back to the modes list."""
+        status = self._poll(
+            {
+                Resource.MODE: {
+                    "workingMode": "Unknown",
+                    f"{SAMSUNG_PREFIX}modes": ["Dry"],
+                },
+            }
+        )
+        assert status.hvac_mode == HvacMode.DRY
+
+    def test_mode_polling_empty_modes_list(self) -> None:
+        """An empty modes list yields no HVAC mode."""
+        status = self._poll(
+            {
+                Resource.MODE: {
+                    f"{SAMSUNG_PREFIX}modes": [],
+                },
+            }
+        )
+        assert status.hvac_mode is None
+
+    def test_mode_polling_wind_working_mode(self) -> None:
+        """A Wind workingMode is read as fan-only mode."""
+        status = self._poll({Resource.MODE: {"workingMode": "Wind"}})
+        assert status.hvac_mode == HvacMode.FAN
+
+    def test_mode_polling_wind_modes_list(self) -> None:
+        """A Wind entry in the modes list is read as fan-only mode."""
+        status = self._poll({Resource.MODE: {f"{SAMSUNG_PREFIX}modes": ["Wind"]}})
+        assert status.hvac_mode == HvacMode.FAN
+
+    def test_mode_polling_wind_supported_modes(self) -> None:
+        """Wind in supported modes is read as fan-only mode."""
+        status = self._poll(
+            {
+                Resource.MODE: {
+                    f"{SAMSUNG_PREFIX}supportedModes": [
+                        "Auto",
+                        "Cool",
+                        "Dry",
+                        "Wind",
+                        "Heat",
+                        "HOMECARE_WIZARD_V2",
+                    ],
+                },
+            }
+        )
+        assert status.supported_modes == [
+            HvacMode.AUTO,
+            HvacMode.COOL,
+            HvacMode.DRY,
+            HvacMode.FAN,
+            HvacMode.HEAT,
+        ]
+
+    def test_mode_polling_fan_and_wind_deduplicated(self) -> None:
+        """Supported modes with both Fan and Wind list fan-only mode once."""
+        status = self._poll(
+            {
+                Resource.MODE: {
+                    f"{SAMSUNG_PREFIX}supportedModes": ["Fan", "Wind", "Cool"],
+                },
+            }
+        )
+        assert status.supported_modes == [HvacMode.FAN, HvacMode.COOL]
+
     def test_temperature_polling(self) -> None:
         """Current and target temperatures are populated."""
         status = self._poll(
@@ -619,6 +727,53 @@ class TestStatusPolling:
         assert status.temperature_min == 16.0
         assert status.temperature_max == 30.0
         assert status.temperature_step == 1.0
+
+    def test_temperature_unit_fahrenheit(self) -> None:
+        """Temperature unit F is read from the units field."""
+        status = self._poll(
+            {
+                Resource.TEMPERATURE_CURRENT: {
+                    "temperature": "24.5",
+                    "units": "F",
+                },
+            }
+        )
+        assert status.temperature_unit == TemperatureUnit.FAHRENHEIT
+
+    def test_temperature_unit_lowercase_normalized(self) -> None:
+        """A lowercase temperature unit is normalized to uppercase."""
+        status = self._poll(
+            {
+                Resource.TEMPERATURE_CURRENT: {
+                    "temperature": "24.5",
+                    "units": "c",
+                },
+            }
+        )
+        assert status.temperature_unit == TemperatureUnit.CELSIUS
+
+    def test_temperature_unit_missing_is_none(self) -> None:
+        """Temperature unit stays None when the units field is missing."""
+        status = self._poll(
+            {
+                Resource.TEMPERATURE_CURRENT: {
+                    "temperature": "24.5",
+                },
+            }
+        )
+        assert status.temperature_unit is None
+
+    def test_temperature_unit_invalid_is_none(self) -> None:
+        """Temperature unit stays None when the units field is not C or F."""
+        status = self._poll(
+            {
+                Resource.TEMPERATURE_CURRENT: {
+                    "temperature": "24.5",
+                    "units": "K",
+                },
+            }
+        )
+        assert status.temperature_unit is None
 
     def test_fan_polling(self) -> None:
         """Fan mode is resolved from index."""
@@ -830,6 +985,58 @@ class TestStatusPolling:
         assert status.air_purify == AirPurifyMode.ON
 
 
+class TestSetHvacMode:
+    """Tests for the HVAC mode value set_hvac_mode writes."""
+
+    WIND_SUPPORTED = ("Auto", "Cool", "Dry", "Wind", "Heat")
+    FAN_SUPPORTED = ("Auto", "Cool", "Dry", "Fan", "Heat")
+
+    def _written_modes(self, polls: list[dict], mode: HvacMode) -> list[str] | None:
+        """Poll the given responses in order, set the mode, return the written modes."""
+        client = SamsungACClient("192.168.1.100", FAKE_CERT, FAKE_KEY)
+        for responses in polls:
+            with patch.object(client, "_get", side_effect=responses.get):
+                client.get_status()
+
+        with patch.object(client, "_post", return_value=True) as mock_post:
+            assert client.set_hvac_mode(mode) is True
+
+        return mock_post.call_args.args[1].get(f"{SAMSUNG_PREFIX}modes")
+
+    def _mode_data(self, supported: tuple[str, ...]) -> dict:
+        """Build a mode resource response with the given supported modes."""
+        return {Resource.MODE: {f"{SAMSUNG_PREFIX}supportedModes": list(supported)}}
+
+    def test_fan_written_as_wind(self) -> None:
+        """Fan-only mode is written as Wind when the AC supports Wind and not Fan."""
+        polls = [self._mode_data(self.WIND_SUPPORTED)]
+        assert self._written_modes(polls, HvacMode.FAN) == ["Wind"]
+
+    def test_fan_written_as_fan(self) -> None:
+        """Fan-only mode is written as Fan when the AC supports Fan."""
+        polls = [self._mode_data(self.FAN_SUPPORTED)]
+        assert self._written_modes(polls, HvacMode.FAN) == ["Fan"]
+
+    def test_fan_written_as_fan_when_both_supported(self) -> None:
+        """Fan-only mode is written as Fan when the AC supports Fan and Wind."""
+        polls = [self._mode_data((*self.FAN_SUPPORTED, "Wind"))]
+        assert self._written_modes(polls, HvacMode.FAN) == ["Fan"]
+
+    def test_fan_written_as_fan_before_mode_poll(self) -> None:
+        """Fan-only mode is written as Fan before supported modes are known."""
+        assert self._written_modes([], HvacMode.FAN) == ["Fan"]
+
+    def test_other_modes_unchanged_on_wind_ac(self) -> None:
+        """Modes other than fan-only are written unchanged on a Wind AC."""
+        polls = [self._mode_data(self.WIND_SUPPORTED)]
+        assert self._written_modes(polls, HvacMode.COOL) == ["Cool"]
+
+    def test_failed_mode_poll_keeps_wind(self) -> None:
+        """A failed mode poll keeps the Wind name learned earlier."""
+        polls = [self._mode_data(self.WIND_SUPPORTED), {}]
+        assert self._written_modes(polls, HvacMode.FAN) == ["Wind"]
+
+
 class TestPostValidation:
     """Tests for _post command response validation logic."""
 
@@ -863,8 +1070,31 @@ class TestPostValidation:
         assert result is False
 
     def test_no_control_response_rejected(self) -> None:
-        """Rejects 2.04 without controlResponse."""
+        """Rejects 2.04 without controlResponse when no written key is echoed back."""
         assert self._post("2.04", {"other": "data"}, {"power": "On"}) is False
+
+    def test_no_control_response_body_with_written_key_accepted(self) -> None:
+        """Accepts 2.04 without controlResponse when a written key is echoed back."""
+        # The echoed value can still be the old one because writes apply later
+        assert self._post("2.04", {"power": "Off"}, {"power": "On"}) is True
+
+    def test_no_control_response_empty_body_rejected(self) -> None:
+        """Rejects 2.04 with an empty payload."""
+        assert self._post("2.04", {}, {"power": "On"}) is False
+
+    def test_no_control_response_wrong_code_rejected(self) -> None:
+        """Rejects non-2.04 codes even when a written key is echoed back."""
+        assert self._post("4.00", {"power": "On"}, {"power": "On"}) is False
+
+    def test_no_control_response_prefixed_key_echoed_bare(self) -> None:
+        """Accepts a prefixed written key that is echoed back without the prefix."""
+        result = self._post("2.04", {"power": "On"}, {f"{SAMSUNG_PREFIX}power": "On"})
+        assert result is True
+
+    def test_no_control_response_bare_key_echoed_prefixed(self) -> None:
+        """Accepts a bare written key that is echoed back with the prefix."""
+        result = self._post("2.04", {f"{SAMSUNG_PREFIX}power": "On"}, {"power": "On"})
+        assert result is True
 
     def test_none_data_rejected(self) -> None:
         """Rejects 2.04 with None payload."""
@@ -990,6 +1220,23 @@ class TestConnectionManagement:
             mock_sock.connect.assert_called_once_with(("192.168.1.100", 49154))
             mock_conn.set_connect_state.assert_called_once()
             mock_conn.do_handshake.assert_called()
+
+    def test_connect_caps_dtls_at_1_2(self) -> None:
+        """The context never offers more than DTLS 1.2 (the AC fails DTLS 1.3)."""
+        with (
+            patch("custom_components.samsung_ac_local.api.socket.socket"),
+            patch("custom_components.samsung_ac_local.api.crypto"),
+            patch("custom_components.samsung_ac_local.api.SSL") as mock_ssl,
+        ):
+            mock_ctx = MagicMock()
+            mock_ssl.Context.return_value = mock_ctx
+            mock_ssl.Connection.return_value.do_handshake.return_value = None
+
+            client = SamsungACClient("192.168.1.100", FAKE_CERT, FAKE_KEY)
+            client.connect()
+
+            mock_ctx.set_max_proto_version.assert_called_once_with(DTLS1_2_VERSION)
+            assert DTLS1_2_VERSION == 0xFEFD
 
     def test_connect_timeout_raises(self) -> None:
         """Raises SamsungACConnectionError on handshake timeout."""

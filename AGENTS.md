@@ -20,7 +20,7 @@ Home Assistant custom integration for local control of Samsung OCF air condition
 
 ## Protocol Details
 
-- Transport: DTLS 1.2 over UDP port 49154 (pyOpenSSL `DTLS_CLIENT_METHOD`)
+- Transport: DTLS 1.2 over UDP port 49154 (pyOpenSSL `DTLS_CLIENT_METHOD`, capped at DTLS 1.2 with `set_max_proto_version` because the AC fails handshakes that offer DTLS 1.3)
 - Payload: CoAP (RFC 7252) with CBOR-encoded bodies
 - Auth: Self-signed EC cert with Samsung cloud UUID in subject field - device checks UUID against ACL
 - Handshake: ~4-5s initial, then persistent connection
@@ -36,8 +36,9 @@ Home Assistant custom integration for local control of Samsung OCF air condition
 - Token validation in responses: UDP can deliver stale/reordered packets.
 - Samsung uses Fahrenheit for outdoor temp in options array despite device locale.
 - `_get()` guards against non-dict CBOR responses (firmware quirk, returns None).
-- Optimistic state updates: after a confirmed command (2.04 + controlResponse), entities update coordinator data immediately via `async_update_optimistic()`. No post-command polling. The regular poll cycle (configurable, default 30s) serves as reconciliation for side effects and external changes.
+- Optimistic state updates: after a command `_post()` confirms, entities update coordinator data immediately via `async_update_optimistic()`. No post-command polling. The regular poll cycle (configurable, default 30s) serves as reconciliation for side effects and external changes.
 - `_post()` validates: code == "2.04" AND controlResponse present AND (result is True OR errorCode == "unchanged"). Returns bool.
+- Some firmwares answer a write with the written keys echoed and no controlResponse. `_post()` accepts a 2.04 reply without controlResponse when it contains at least one written key, ignoring the `x.com.samsung.da.` prefix. Values are not compared because the unit applies writes a few seconds later.
 - `async_set_updated_data` resets the poll timer, preventing a scheduled poll from overwriting optimistic state with stale data.
 
 ## CoAP Observe (Push) - Discovered, Not Yet Implemented
@@ -59,11 +60,13 @@ Future enhancement: register Observe on all resources for instant push updates, 
 - `OutdoorTemp` value is in Fahrenheit, converted to Celsius in client.
 - `remotedatacontrol/vs/0` occasionally returns malformed CBOR (0xFF break as payload).
 - Fan modes use integer indices (0-4), not string names.
+- Some firmwares omit `workingMode` from `mode/vs/0` and report the mode only in the one-element `modes` list.
+- Some firmwares name fan-only mode `Wind` instead of `Fan`. The client reads `Wind` as `HvacMode.FAN` and writes `Wind` when `supportedModes` lists `Wind` and not `Fan`.
 - AC doesn't verify TLS cert chains - only extracts UUID from subject and checks ACL.
 
 ## Testing
 
-Run `pytest tests/` from the project root. Tests mock the DTLS socket layer and do not require a live AC. Uses `pytest-homeassistant-custom-component` for HA integration tests and plain pytest for protocol-level tests.
+Run `pytest tests/` from the project root. Tests mock the DTLS socket layer and do not require a live AC. Uses `pytest-homeassistant` for HA integration tests and plain pytest for protocol-level tests.
 
 ## Ruff Config
 
