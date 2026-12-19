@@ -3,7 +3,8 @@ Tests for Samsung AC Local entity
 platforms (climate, sensor, switch, binary_sensor).
 """
 
-from unittest.mock import MagicMock, patch
+from dataclasses import replace
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 from homeassistant.components.button.const import DOMAIN as BUTTON_DOMAIN
@@ -29,6 +30,7 @@ from homeassistant.const import (
     STATE_ON,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.deprecation import (
     DeprecatedEntityAttr,
@@ -36,6 +38,7 @@ from homeassistant.helpers.deprecation import (
 )
 from pytest_homeassistant.common import MockConfigEntry
 
+from custom_components.samsung_ac_local.api import ACStatus
 from custom_components.samsung_ac_local.climate import SamsungACClimateEntity
 from custom_components.samsung_ac_local.const import (
     DOMAIN,
@@ -269,6 +272,120 @@ class TestClimateCommands:
             blocking=True,
         )
         mock_client.set_target_temperature.assert_called_once_with(25.0)
+
+    async def test_set_temperature_with_hvac_mode_turns_unit_on(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        mock_status: ACStatus,
+        setup_integration: MockConfigEntry,
+    ) -> None:
+        """set_temperature with hvac_mode powers on, sets the mode, then the temp."""
+        mock_client.get_status.return_value = replace(mock_status, power=Power.OFF)
+        await setup_integration.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        entity_id = _get_entity_id(hass, "climate", f"{DEVICE_ID}_climate")
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.state == HVACMode.OFF
+
+        await hass.services.async_call(
+            CLIMATE_DOMAIN,
+            "set_temperature",
+            {
+                ATTR_ENTITY_ID: entity_id,
+                ATTR_HVAC_MODE: HVACMode.HEAT,
+                ATTR_TEMPERATURE: 25.0,
+            },
+            blocking=True,
+        )
+        command_calls = [
+            c
+            for c in mock_client.mock_calls
+            if c[0] in {"set_power", "set_hvac_mode", "set_target_temperature"}
+        ]
+        assert command_calls == [
+            call.set_power(Power.ON),
+            call.set_hvac_mode(HvacMode.HEAT),
+            call.set_target_temperature(25.0),
+        ]
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.state == HVACMode.HEAT
+        assert state.attributes[ATTR_TEMPERATURE] == 25.0
+
+    async def test_set_temperature_with_hvac_mode_off(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        setup_integration: MockConfigEntry,
+    ) -> None:
+        """set_temperature with hvac_mode off powers off and stores the temp."""
+        _ = setup_integration
+        entity_id = _get_entity_id(hass, "climate", f"{DEVICE_ID}_climate")
+        await hass.services.async_call(
+            CLIMATE_DOMAIN,
+            "set_temperature",
+            {
+                ATTR_ENTITY_ID: entity_id,
+                ATTR_HVAC_MODE: HVACMode.OFF,
+                ATTR_TEMPERATURE: 25.0,
+            },
+            blocking=True,
+        )
+        mock_client.set_power.assert_called_once_with(Power.OFF)
+        mock_client.set_hvac_mode.assert_not_called()
+        mock_client.set_target_temperature.assert_called_once_with(25.0)
+
+    @pytest.mark.parametrize(
+        ("hvac_mode", "supported_modes"),
+        [
+            # A mode Samsung units never offer
+            (
+                HVACMode.HEAT_COOL,
+                [HvacMode.AUTO, HvacMode.COOL, HvacMode.HEAT],
+            ),
+            # A mode this unit does not report as supported
+            (HVACMode.HEAT, [HvacMode.AUTO, HvacMode.COOL, HvacMode.DRY]),
+        ],
+    )
+    @pytest.mark.usefixtures("setup_integration")
+    async def test_set_temperature_with_unsupported_hvac_mode_sends_nothing(
+        self,
+        hass: HomeAssistant,
+        mock_client: MagicMock,
+        hvac_mode: HVACMode,
+        supported_modes: list[HvacMode],
+    ) -> None:
+        """An unsupported hvac_mode is rejected before any command is sent."""
+        mock_client.get_status.return_value = replace(
+            mock_client.get_status.return_value,
+            power=Power.OFF,
+            supported_modes=supported_modes,
+        )
+        entry = hass.config_entries.async_entries(DOMAIN)[0]
+        await entry.runtime_data.coordinator.async_refresh()
+        await hass.async_block_till_done()
+        entity_id = _get_entity_id(hass, "climate", f"{DEVICE_ID}_climate")
+
+        with pytest.raises(ServiceValidationError):
+            await hass.services.async_call(
+                CLIMATE_DOMAIN,
+                "set_temperature",
+                {
+                    ATTR_ENTITY_ID: entity_id,
+                    ATTR_HVAC_MODE: hvac_mode,
+                    ATTR_TEMPERATURE: 25.0,
+                },
+                blocking=True,
+            )
+
+        mock_client.set_power.assert_not_called()
+        mock_client.set_hvac_mode.assert_not_called()
+        mock_client.set_target_temperature.assert_not_called()
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.state == HVACMode.OFF
 
     async def test_set_fan_mode(
         self,

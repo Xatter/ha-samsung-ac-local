@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.climate import ClimateEntity
 from homeassistant.components.climate.const import (
+    ATTR_HVAC_MODE,
     ClimateEntityFeature,
     HVACMode,
 )
@@ -230,7 +231,12 @@ class SamsungACClimateEntity(CoordinatorEntity[SamsungACCoordinator], ClimateEnt
                 )
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
-        """Set target temperature."""
+        """Set target temperature, and the HVAC mode when one is given."""
+        # The set_temperature service does not check hvac_mode against the
+        # supported modes, so validate it before any command reaches the AC
+        if (hvac_mode := kwargs.get(ATTR_HVAC_MODE)) is not None:
+            await self.async_handle_set_hvac_mode_service(hvac_mode)
+
         temp = kwargs.get(ATTR_TEMPERATURE)
         if temp is not None and await self.hass.async_add_executor_job(
             self._client.set_target_temperature, float(temp)
