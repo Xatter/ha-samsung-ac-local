@@ -636,6 +636,51 @@ class TestStatusPolling:
         )
         assert status.hvac_mode is None
 
+    def test_mode_polling_wind_working_mode(self) -> None:
+        """A Wind workingMode is read as fan-only mode."""
+        status = self._poll({Resource.MODE: {"workingMode": "Wind"}})
+        assert status.hvac_mode == HvacMode.FAN
+
+    def test_mode_polling_wind_modes_list(self) -> None:
+        """A Wind entry in the modes list is read as fan-only mode."""
+        status = self._poll({Resource.MODE: {f"{SAMSUNG_PREFIX}modes": ["Wind"]}})
+        assert status.hvac_mode == HvacMode.FAN
+
+    def test_mode_polling_wind_supported_modes(self) -> None:
+        """Wind in supported modes is read as fan-only mode."""
+        status = self._poll(
+            {
+                Resource.MODE: {
+                    f"{SAMSUNG_PREFIX}supportedModes": [
+                        "Auto",
+                        "Cool",
+                        "Dry",
+                        "Wind",
+                        "Heat",
+                        "HOMECARE_WIZARD_V2",
+                    ],
+                },
+            }
+        )
+        assert status.supported_modes == [
+            HvacMode.AUTO,
+            HvacMode.COOL,
+            HvacMode.DRY,
+            HvacMode.FAN,
+            HvacMode.HEAT,
+        ]
+
+    def test_mode_polling_fan_and_wind_deduplicated(self) -> None:
+        """Supported modes with both Fan and Wind list fan-only mode once."""
+        status = self._poll(
+            {
+                Resource.MODE: {
+                    f"{SAMSUNG_PREFIX}supportedModes": ["Fan", "Wind", "Cool"],
+                },
+            }
+        )
+        assert status.supported_modes == [HvacMode.FAN, HvacMode.COOL]
+
     def test_temperature_polling(self) -> None:
         """Current and target temperatures are populated."""
         status = self._poll(
@@ -880,6 +925,58 @@ class TestStatusPolling:
             }
         )
         assert status.air_purify == AirPurifyMode.ON
+
+
+class TestSetHvacMode:
+    """Tests for the HVAC mode value set_hvac_mode writes."""
+
+    WIND_SUPPORTED = ("Auto", "Cool", "Dry", "Wind", "Heat")
+    FAN_SUPPORTED = ("Auto", "Cool", "Dry", "Fan", "Heat")
+
+    def _written_modes(self, polls: list[dict], mode: HvacMode) -> list[str] | None:
+        """Poll the given responses in order, set the mode, return the written modes."""
+        client = SamsungACClient("192.168.1.100", FAKE_CERT, FAKE_KEY)
+        for responses in polls:
+            with patch.object(client, "_get", side_effect=responses.get):
+                client.get_status()
+
+        with patch.object(client, "_post", return_value=True) as mock_post:
+            assert client.set_hvac_mode(mode) is True
+
+        return mock_post.call_args.args[1].get(f"{SAMSUNG_PREFIX}modes")
+
+    def _mode_data(self, supported: tuple[str, ...]) -> dict:
+        """Build a mode resource response with the given supported modes."""
+        return {Resource.MODE: {f"{SAMSUNG_PREFIX}supportedModes": list(supported)}}
+
+    def test_fan_written_as_wind(self) -> None:
+        """Fan-only mode is written as Wind when the AC supports Wind and not Fan."""
+        polls = [self._mode_data(self.WIND_SUPPORTED)]
+        assert self._written_modes(polls, HvacMode.FAN) == ["Wind"]
+
+    def test_fan_written_as_fan(self) -> None:
+        """Fan-only mode is written as Fan when the AC supports Fan."""
+        polls = [self._mode_data(self.FAN_SUPPORTED)]
+        assert self._written_modes(polls, HvacMode.FAN) == ["Fan"]
+
+    def test_fan_written_as_fan_when_both_supported(self) -> None:
+        """Fan-only mode is written as Fan when the AC supports Fan and Wind."""
+        polls = [self._mode_data((*self.FAN_SUPPORTED, "Wind"))]
+        assert self._written_modes(polls, HvacMode.FAN) == ["Fan"]
+
+    def test_fan_written_as_fan_before_mode_poll(self) -> None:
+        """Fan-only mode is written as Fan before supported modes are known."""
+        assert self._written_modes([], HvacMode.FAN) == ["Fan"]
+
+    def test_other_modes_unchanged_on_wind_ac(self) -> None:
+        """Modes other than fan-only are written unchanged on a Wind AC."""
+        polls = [self._mode_data(self.WIND_SUPPORTED)]
+        assert self._written_modes(polls, HvacMode.COOL) == ["Cool"]
+
+    def test_failed_mode_poll_keeps_wind(self) -> None:
+        """A failed mode poll keeps the Wind name learned earlier."""
+        polls = [self._mode_data(self.WIND_SUPPORTED), {}]
+        assert self._written_modes(polls, HvacMode.FAN) == ["Wind"]
 
 
 class TestPostValidation:

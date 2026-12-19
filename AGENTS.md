@@ -60,6 +60,8 @@ Future enhancement: register Observe on all resources for instant push updates, 
 - `OutdoorTemp` value is in Fahrenheit, converted to Celsius in client.
 - `remotedatacontrol/vs/0` occasionally returns malformed CBOR (0xFF break as payload).
 - Fan modes use integer indices (0-4), not string names.
+- Some firmwares omit `workingMode` from `mode/vs/0` and report the mode only in the one-element `modes` list.
+- Some firmwares name fan-only mode `Wind` instead of `Fan`. The client reads `Wind` as `HvacMode.FAN` and writes `Wind` when `supportedModes` lists `Wind` and not `Fan`.
 - AC doesn't verify TLS cert chains - only extracts UUID from subject and checks ACL.
 
 ## Testing

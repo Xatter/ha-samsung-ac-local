@@ -80,7 +80,8 @@ class HvacMode(StrEnum):
     """
     HVAC operating modes supported by the AC.
 
-    Values match the strings used in the Samsung CoAP protocol.
+    Values match the strings used in the Samsung CoAP protocol. Some
+    firmwares name fan-only mode Wind, which the client maps to FAN.
     """
 
     AUTO = "Auto"
@@ -88,6 +89,10 @@ class HvacMode(StrEnum):
     DRY = "Dry"
     FAN = "Fan"
     HEAT = "Heat"
+
+
+# Fan-only mode name on firmwares whose supportedModes list Wind instead of Fan
+HVAC_MODE_WIND = "Wind"
 
 
 class FanMode(StrEnum):

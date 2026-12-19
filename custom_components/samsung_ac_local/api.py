@@ -32,6 +32,7 @@ from .const import (
     DTLS_PORT,
     FAN_INDEX_TO_MODE,
     FAN_MODE_TO_INDEX,
+    HVAC_MODE_WIND,
     LOGGER,
     SAMSUNG_PREFIX,
     AirPurifyMode,
@@ -185,6 +186,9 @@ class SamsungACClient:
         self._mid: int = 0
         self._lock = threading.Lock()
 
+        # Whether the AC names fan-only mode Wind, read from supportedModes
+        self._fan_only_is_wind = False
+
     @property
     def host(self) -> str:
         """Return the AC host address."""
@@ -308,13 +312,19 @@ class SamsungACClient:
         Set the HVAC operating mode.
 
         Args:
-            mode: One of Auto, Cool, Dry, Fan, Heat.
+            mode: One of Auto, Cool, Dry, Fan, Heat. Fan is sent as Wind when
+                the AC names fan-only mode Wind.
 
         Returns:
             True if the AC accepted the command.
 
         """
-        return self._post(Resource.MODE, {f"{SAMSUNG_PREFIX}modes": [mode.value]})
+        value = (
+            HVAC_MODE_WIND
+            if mode == HvacMode.FAN and self._fan_only_is_wind
+            else mode.value
+        )
+        return self._post(Resource.MODE, {f"{SAMSUNG_PREFIX}modes": [value]})
 
     def set_target_temperature(self, temp: float) -> bool:
         """
@@ -816,17 +826,21 @@ class SamsungACClient:
 
         # Some firmwares omit workingMode and report the mode only in a
         # one-element modes list
-        mode = _parse_enum(HvacMode, data.get("workingMode"))
+        mode = _parse_hvac_mode(data.get("workingMode"))
         if mode is None:
             modes = _samsung_val(data, "modes")
             if isinstance(modes, list) and modes:
-                mode = _parse_enum(HvacMode, modes[0])
+                mode = _parse_hvac_mode(modes[0])
 
         status.hvac_mode = mode
         status.beep = _parse_beep(data)
-        status.supported_modes = _parse_enum_list(
-            HvacMode, _samsung_val(data, "supportedModes")
-        )
+
+        supported = _samsung_val(data, "supportedModes")
+        if isinstance(supported, list):
+            self._fan_only_is_wind = (
+                HVAC_MODE_WIND in supported and HvacMode.FAN not in supported
+            )
+            status.supported_modes = _parse_hvac_mode_list(supported)
 
         # Parse options array for embedded values
         options = _samsung_val(data, "options")
@@ -1049,6 +1063,20 @@ def _parse_enum_list[T: StrEnum](enum_class: type[T], values: Any) -> list[T]:
             result.append(enum_class(v))
 
     return result
+
+
+def _parse_hvac_mode(value: Any) -> HvacMode | None:
+    """Convert an HVAC mode value, reading the Wind alias as FAN."""
+    if value == HVAC_MODE_WIND:
+        return HvacMode.FAN
+
+    return _parse_enum(HvacMode, value)
+
+
+def _parse_hvac_mode_list(values: list) -> list[HvacMode]:
+    """Convert supported HVAC modes, reading Wind as FAN without duplicates."""
+    modes = (_parse_hvac_mode(v) for v in values)
+    return list(dict.fromkeys(m for m in modes if m is not None))
 
 
 def _parse_mode_options(status: ACStatus, options: list) -> None:
