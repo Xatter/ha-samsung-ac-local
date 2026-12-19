@@ -97,6 +97,7 @@ class SamsungACClimateEntity(CoordinatorEntity[SamsungACCoordinator], ClimateEnt
 
     _attr_has_entity_name = True
     _attr_name = None
+    _attr_hvac_mode = None
     _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_supported_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE
@@ -127,9 +128,6 @@ class SamsungACClimateEntity(CoordinatorEntity[SamsungACCoordinator], ClimateEnt
             "model": data.device_info.model_id,
             "sw_version": data.device_info.firmware_version,
         }
-        # Default so the entity can be added when the mode is unknown (unit
-        # ON but neither workingMode nor a parseable modes list, issue #43).
-        self._attr_hvac_mode = None
         self._update_from_status(coordinator.data)
 
     @property
@@ -179,11 +177,14 @@ class SamsungACClimateEntity(CoordinatorEntity[SamsungACCoordinator], ClimateEnt
         if not status:
             return
 
-        # HVAC mode (OFF when power is off)
+        # HVAC mode (OFF when power is off). A running unit whose mode cannot
+        # be read is unknown rather than the last known OFF.
         if status.power == Power.OFF:
             self._attr_hvac_mode = HVACMode.OFF
         elif status.hvac_mode:
             self._attr_hvac_mode = _HVAC_MODE_MAP.get(status.hvac_mode)
+        elif status.power == Power.ON and self._attr_hvac_mode == HVACMode.OFF:
+            self._attr_hvac_mode = None
 
         # Temperature
         self._attr_native_current_temperature = status.current_temperature
