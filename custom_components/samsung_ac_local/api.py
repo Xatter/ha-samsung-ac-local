@@ -33,6 +33,7 @@ from .const import (
     FAN_INDEX_TO_MODE,
     FAN_MODE_TO_INDEX,
     HVAC_MODE_WIND,
+    LIGHT_OPTION,
     LOGGER,
     SAMSUNG_PREFIX,
     AirPurifyMode,
@@ -49,6 +50,12 @@ from .const import (
     SwingMode,
     TemperatureUnit,
 )
+
+# The Light mode option is inverted relative to the panel state
+_LIGHT_OPTION_INVERSE: dict[LightMode, LightMode] = {
+    LightMode.ON: LightMode.OFF,
+    LightMode.OFF: LightMode.ON,
+}
 
 
 class SamsungACConnectionError(Exception):
@@ -102,11 +109,6 @@ class ACStatus:
     temperature_min: float | None = None
     temperature_max: float | None = None
     temperature_step: float | None = None
-    # Display-panel light state was seen as a Light_ token in the mode
-    # options array (ARA-WW US firmware, where /light/vs/0 is a stateless
-    # stub). Implies status.light was parsed from the token with inverted
-    # polarity.
-    light_in_mode_options: bool = False
 
     # From the OCF units field
     temperature_unit: TemperatureUnit | None = None
@@ -191,12 +193,11 @@ class SamsungACClient:
         self._mid: int = 0
         self._lock = threading.Lock()
 
-        # True when the last successful get_status saw the display-light
-        # token in the mode options array (US firmware path for set_light).
-        self._light_in_mode_options: bool = False
-
         # Whether the AC names fan-only mode Wind, read from supportedModes
         self._fan_only_is_wind = False
+
+        # Whether the AC carries the display light in the mode options
+        self._light_in_mode_options = False
 
     @property
     def host(self) -> str:
@@ -253,8 +254,6 @@ class SamsungACClient:
         self._poll_ai_sleep(status)
         self._poll_mute_once(status)
         self._poll_cloud_connected(status)
-
-        self._light_in_mode_options = status.light_in_mode_options
 
         return status
 
@@ -414,28 +413,19 @@ class SamsungACClient:
         """
         Set the display panel light.
 
-        Two paths, chosen from the last successful get_status:
-
-        - Mode options token (ARA-WW US firmware, TP1X_DA-AC-RAC-01001_0000):
-          /light/vs/0 is a stateless echo stub there, so the light is a
-          single token in /mode/vs/0's options array with INVERTED polarity
-          - the token means "display-off mode active", so turning the panel
-          ON writes Light_Off and OFF writes Light_On. The write must carry
-          ONLY that token (a full options array is merged and the token
-          reverted); same single-token shape as set_beep.
-        - Dedicated resource (EU boards with the same version string honour
-          /light/vs/0): upstream behaviour is kept unchanged.
+        On firmwares that carry the light in the mode options, the inverted
+        Light option is written alone, the same way set_beep writes Volume.
 
         Args:
-            mode: On or Off (LightMode.ON = panel lit).
+            mode: On or Off.
 
         Returns:
             True if the AC accepted the command.
 
         """
         if self._light_in_mode_options:
-            token = "Light_Off" if mode == LightMode.ON else "Light_On"
-            return self._post(Resource.MODE, {f"{SAMSUNG_PREFIX}options": [token]})
+            option = f"{LIGHT_OPTION}_{_LIGHT_OPTION_INVERSE[mode]}"
+            return self._post(Resource.MODE, {f"{SAMSUNG_PREFIX}options": [option]})
 
         return self._post(Resource.LIGHT, {"mode": mode.value})
 
@@ -873,6 +863,7 @@ class SamsungACClient:
         options = _samsung_val(data, "options")
         if isinstance(options, list):
             _parse_mode_options(status, options)
+            self._light_in_mode_options = _has_mode_option(options, LIGHT_OPTION)
 
     def _poll_temperatures(self, status: ACStatus) -> None:
         data = self._get(Resource.TEMPERATURE_CURRENT)
@@ -930,10 +921,9 @@ class SamsungACClient:
                 status.humidity = int(val)
 
     def _poll_light(self, status: ACStatus) -> None:
-        # Mode options are polled first (see get_status); when they already
-        # carried the Light token, /light/vs/0 is a stateless stub (US
-        # firmware) and the token is the light's true state - skip the read.
-        if status.light_in_mode_options:
+        # /light/vs/0 is a stub on firmwares that carry the light in the mode
+        # options, which _poll_mode has already parsed
+        if self._light_in_mode_options:
             return
 
         data = self._get(Resource.LIGHT)
@@ -1137,12 +1127,15 @@ def _parse_mode_options(status: ACStatus, options: list) -> None:
             status.freeze_wash_active = value == FreezeWashAction.START
         elif key == "ProgressSmartClean":
             status.freeze_wash_progress = _to_int(value)
-        elif key == "Light":
-            # Display-panel light on ARA-WW (US) firmware, with INVERTED
-            # polarity: the token means "display-off mode active", so
-            # Light_On = panel dark and Light_Off = panel lit.
-            status.light = LightMode.OFF if value == "On" else LightMode.ON
-            status.light_in_mode_options = True
+        elif key == LIGHT_OPTION and (light := _parse_enum(LightMode, value)):
+            status.light = _LIGHT_OPTION_INVERSE[light]
+
+
+def _has_mode_option(options: list, key: str) -> bool:
+    """Return True if the mode options array has an option with the key."""
+    return any(
+        isinstance(opt, str) and opt.rpartition("_")[0] == key for opt in options
+    )
 
 
 def _parse_beep(data: dict) -> BeepVolume | None:
