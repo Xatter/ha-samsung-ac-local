@@ -46,6 +46,7 @@ from .const import (
     Power,
     Resource,
     SwingMode,
+    TemperatureUnit,
 )
 
 
@@ -100,6 +101,9 @@ class ACStatus:
     temperature_min: float | None = None
     temperature_max: float | None = None
     temperature_step: float | None = None
+
+    # From the OCF units field
+    temperature_unit: TemperatureUnit | None = None
 
     # Diagnostics
     rssi: int | None = None
@@ -317,7 +321,7 @@ class SamsungACClient:
         Set the target temperature.
 
         Args:
-            temp: Temperature in Celsius (16.0-30.0).
+            temp: Temperature in the unit the AC reports, within its range.
 
         Returns:
             True if the AC accepted the command.
@@ -784,6 +788,13 @@ class SamsungACClient:
 
         response = data.get("controlResponse") if isinstance(data, dict) else None
         if not response:
+            # Some firmwares answer a successful write without controlResponse
+            # and echo the written keys instead. The values can still be the
+            # old ones because the unit applies the write a few seconds later.
+            written = {_bare_key(key) for key in payload}
+            if isinstance(data, dict) and written & {_bare_key(key) for key in data}:
+                return True
+
             LOGGER.warning("POST %s: no controlResponse in reply", resource.value)
             return False
 
@@ -826,6 +837,10 @@ class SamsungACClient:
         data = self._get(Resource.TEMPERATURE_CURRENT)
         if data:
             status.current_temperature = _to_float(data.get("temperature"))
+            units = data.get("units")
+            if isinstance(units, str):
+                status.temperature_unit = _parse_enum(TemperatureUnit, units.upper())
+
             temp_range = data.get("range")
             if isinstance(temp_range, list):
                 range_min, range_max, *_ = *temp_range, None, None
@@ -983,6 +998,11 @@ def _noop_verify(
 def _samsung_val(data: dict, key: str) -> Any:
     """Look up a value by bare key or Samsung-prefixed key."""
     return data.get(key, data.get(f"{SAMSUNG_PREFIX}{key}"))
+
+
+def _bare_key(key: str) -> str:
+    """Strip a leading Samsung prefix from a resource key."""
+    return key.removeprefix(SAMSUNG_PREFIX)
 
 
 def _to_int(value: Any) -> int | None:

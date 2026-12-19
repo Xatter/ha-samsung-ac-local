@@ -29,6 +29,7 @@ from homeassistant.const import (
     STATE_OFF,
     STATE_ON,
     STATE_UNKNOWN,
+    UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ServiceValidationError
@@ -54,6 +55,7 @@ from custom_components.samsung_ac_local.const import (
     LightMode,
     Power,
     SwingMode,
+    TemperatureUnit,
 )
 
 DEVICE_ID = "AA:BB:CC:DD:EE:FF"
@@ -264,6 +266,36 @@ class TestClimateState:
         assert state is not None
         assert state.attributes["min_temp"] == 16.0
         assert state.attributes["max_temp"] == 30.0
+
+    async def test_temperature_unit_fahrenheit(
+        self,
+        hass: HomeAssistant,
+        mock_status: ACStatus,
+        setup_integration: MockConfigEntry,
+    ) -> None:
+        """Fahrenheit values from the AC are converted once to the configured unit."""
+        setup_integration.runtime_data.coordinator.async_set_updated_data(
+            replace(
+                mock_status,
+                temperature_unit=TemperatureUnit.FAHRENHEIT,
+                current_temperature=59.0,
+                target_temperature=65.0,
+                temperature_min=47.0,
+                temperature_max=86.0,
+                temperature_step=1.0,
+            )
+        )
+        await hass.async_block_till_done()
+
+        assert hass.config.units.temperature_unit == UnitOfTemperature.CELSIUS
+        entity_id = _get_entity_id(hass, "climate", f"{DEVICE_ID}_climate")
+        state = hass.states.get(entity_id)
+        assert state is not None
+        assert state.attributes["current_temperature"] == 15.0
+        assert state.attributes[ATTR_TEMPERATURE] == 18.3
+        assert state.attributes["min_temp"] == 8.3
+        assert state.attributes["max_temp"] == 30.0
+        assert state.attributes["target_temp_step"] == 1.0
 
 
 class TestClimateCommands:

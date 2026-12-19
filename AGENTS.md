@@ -36,8 +36,9 @@ Home Assistant custom integration for local control of Samsung OCF air condition
 - Token validation in responses: UDP can deliver stale/reordered packets.
 - Samsung uses Fahrenheit for outdoor temp in options array despite device locale.
 - `_get()` guards against non-dict CBOR responses (firmware quirk, returns None).
-- Optimistic state updates: after a confirmed command (2.04 + controlResponse), entities update coordinator data immediately via `async_update_optimistic()`. No post-command polling. The regular poll cycle (configurable, default 30s) serves as reconciliation for side effects and external changes.
+- Optimistic state updates: after a command `_post()` confirms, entities update coordinator data immediately via `async_update_optimistic()`. No post-command polling. The regular poll cycle (configurable, default 30s) serves as reconciliation for side effects and external changes.
 - `_post()` validates: code == "2.04" AND controlResponse present AND (result is True OR errorCode == "unchanged"). Returns bool.
+- Some firmwares answer a write with the written keys echoed and no controlResponse. `_post()` accepts a 2.04 reply without controlResponse when it contains at least one written key, ignoring the `x.com.samsung.da.` prefix. Values are not compared because the unit applies writes a few seconds later.
 - `async_set_updated_data` resets the poll timer, preventing a scheduled poll from overwriting optimistic state with stale data.
 
 ## CoAP Observe (Push) - Discovered, Not Yet Implemented
