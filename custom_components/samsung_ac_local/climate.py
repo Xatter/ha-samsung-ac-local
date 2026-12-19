@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.climate import ClimateEntity
 from homeassistant.components.climate.const import (
+    ATTR_HVAC_MODE,
     ClimateEntityFeature,
     HVACMode,
 )
@@ -96,7 +97,7 @@ class SamsungACClimateEntity(CoordinatorEntity[SamsungACCoordinator], ClimateEnt
 
     _attr_has_entity_name = True
     _attr_name = None
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_supported_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE
         | ClimateEntityFeature.FAN_MODE
@@ -185,8 +186,8 @@ class SamsungACClimateEntity(CoordinatorEntity[SamsungACCoordinator], ClimateEnt
             self._attr_hvac_mode = _HVAC_MODE_MAP.get(status.hvac_mode)
 
         # Temperature
-        self._attr_current_temperature = status.current_temperature
-        self._attr_target_temperature = status.target_temperature
+        self._attr_native_current_temperature = status.current_temperature
+        self._attr_native_target_temperature = status.target_temperature
         self._attr_current_humidity = status.humidity
 
         if status.temperature_min is not None:
@@ -233,7 +234,12 @@ class SamsungACClimateEntity(CoordinatorEntity[SamsungACCoordinator], ClimateEnt
                 )
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
-        """Set target temperature."""
+        """Set target temperature, and the HVAC mode when one is given."""
+        # The set_temperature service does not check hvac_mode against the
+        # supported modes, so validate it before any command reaches the AC
+        if (hvac_mode := kwargs.get(ATTR_HVAC_MODE)) is not None:
+            await self.async_handle_set_hvac_mode_service(hvac_mode)
+
         temp = kwargs.get(ATTR_TEMPERATURE)
         if temp is not None and await self.hass.async_add_executor_job(
             self._client.set_target_temperature, float(temp)

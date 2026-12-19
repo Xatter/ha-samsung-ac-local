@@ -28,6 +28,7 @@ from .const import (
     COAP_OPTION_EXT_TWO_BYTE,
     COAP_PAYLOAD_MARKER,
     COAP_POST,
+    DTLS1_2_VERSION,
     DTLS_PORT,
     FAN_INDEX_TO_MODE,
     FAN_MODE_TO_INDEX,
@@ -499,6 +500,7 @@ class SamsungACClient:
             crypto.load_privatekey(crypto.FILETYPE_PEM, self._key_pem.encode())
         )
         ctx.set_verify(SSL.VERIFY_NONE, _noop_verify)
+        ctx.set_max_proto_version(DTLS1_2_VERSION)
 
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.settimeout(self._recv_timeout)
@@ -624,8 +626,12 @@ class SamsungACClient:
         payload_start = self._find_payload_offset(data)
         if payload_start is not None:
             raw = data[payload_start:]
-            with contextlib.suppress(cbor2.CBORDecodeError, ValueError):
+            try:
                 payload = cbor2.loads(raw)
+            except (cbor2.CBORDecodeError, ValueError) as err:
+                LOGGER.debug(
+                    "Undecodable CBOR response (%s, raw=%s)", err, raw[:64].hex()
+                )
 
             if payload is not None and not isinstance(payload, dict):
                 LOGGER.debug(

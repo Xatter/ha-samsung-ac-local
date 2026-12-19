@@ -6,6 +6,7 @@ status polling, post validation, connection management, and token validation.
 All tests are pure unit tests - no Home Assistant fixtures required.
 """
 
+import logging
 import struct
 from unittest.mock import MagicMock, patch
 
@@ -30,6 +31,7 @@ from custom_components.samsung_ac_local.const import (
     COAP_GET,
     COAP_PAYLOAD_MARKER,
     COAP_POST,
+    DTLS1_2_VERSION,
     SAMSUNG_PREFIX,
     AirPurifyMode,
     AutoCleanSetting,
@@ -210,6 +212,20 @@ class TestParseResponse:
         code, payload = client._parse_response(data)
         assert code == "2.05"
         assert payload is None
+
+    def test_bare_break_payload_returns_none_and_logs(
+        self, client: SamsungACClient, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Bare 0xFF break payload (firmware quirk) returns None and is logged."""
+        # remotedatacontrol/vs/0 occasionally sends a lone break code as payload
+        data = bytes([0x61, (2 << 5) | 5]) + struct.pack("!H", 1) + b"\x01"
+        data += b"\xff\xff"
+        caplog.set_level(logging.DEBUG, logger="custom_components.samsung_ac_local")
+        code, payload = client._parse_response(data)
+        assert code == "2.05"
+        assert payload is None
+        assert "Undecodable CBOR response" in caplog.text
+        assert "raw=ff" in caplog.text
 
     def test_non_dict_cbor_returns_value(self, client: SamsungACClient) -> None:
         """Non-dict CBOR payload (e.g. list) is returned but logged."""
@@ -908,6 +924,23 @@ class TestConnectionManagement:
             mock_sock.connect.assert_called_once_with(("192.168.1.100", 49154))
             mock_conn.set_connect_state.assert_called_once()
             mock_conn.do_handshake.assert_called()
+
+    def test_connect_caps_dtls_at_1_2(self) -> None:
+        """The context never offers more than DTLS 1.2 (the AC fails DTLS 1.3)."""
+        with (
+            patch("custom_components.samsung_ac_local.api.socket.socket"),
+            patch("custom_components.samsung_ac_local.api.crypto"),
+            patch("custom_components.samsung_ac_local.api.SSL") as mock_ssl,
+        ):
+            mock_ctx = MagicMock()
+            mock_ssl.Context.return_value = mock_ctx
+            mock_ssl.Connection.return_value.do_handshake.return_value = None
+
+            client = SamsungACClient("192.168.1.100", FAKE_CERT, FAKE_KEY)
+            client.connect()
+
+            mock_ctx.set_max_proto_version.assert_called_once_with(DTLS1_2_VERSION)
+            assert DTLS1_2_VERSION == 0xFEFD
 
     def test_connect_timeout_raises(self) -> None:
         """Raises SamsungACConnectionError on handshake timeout."""
