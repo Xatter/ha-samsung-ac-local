@@ -1207,6 +1207,31 @@ class TestSetLight:
             Resource.MODE, {f"{SAMSUNG_PREFIX}options": ["Light_Off"]}
         )
 
+    def test_options_without_light_return_to_light_resource(self) -> None:
+        """Options that no longer have a Light option switch back to /light/vs/0."""
+        client = self._client_after_polls(
+            self._mode_options(["Light_On"]), self._mode_options(["Volume_100"])
+        )
+
+        with patch.object(client, "_post", return_value=True) as mock_post:
+            assert client.set_light(LightMode.ON) is True
+
+        mock_post.assert_called_once_with(Resource.LIGHT, {"mode": "On"})
+
+    def test_non_list_options_keep_light_option(self) -> None:
+        """Options that are not a list keep the Light option learned earlier."""
+        client = self._client_after_polls(
+            self._mode_options(["Light_On"]),
+            {Resource.MODE: {f"{SAMSUNG_PREFIX}options": "Light_On"}},
+        )
+
+        with patch.object(client, "_post", return_value=True) as mock_post:
+            assert client.set_light(LightMode.ON) is True
+
+        mock_post.assert_called_once_with(
+            Resource.MODE, {f"{SAMSUNG_PREFIX}options": ["Light_Off"]}
+        )
+
 
 class TestConnectionManagement:
     """Tests for connect, disconnect, and reconnect behavior."""
